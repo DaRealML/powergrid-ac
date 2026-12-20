@@ -97,6 +97,9 @@ public abstract class TransformerBlockEntity extends ElectricBlockEntity impleme
             var P1 = I1 * I1 * primaryStray.getResistance();
             power += P1;
             lastCurrent += I1;
+            if(I1 > 0.001) {
+                award(ModdedAdvancements.TRANSFORMER);
+            }
         }
         if(mutualInductance != null && mutualInductance.isConverged()) {
             var I3 = mutualInductance.rmsCurrent();
