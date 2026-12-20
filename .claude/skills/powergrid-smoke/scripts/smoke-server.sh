@@ -89,6 +89,15 @@ if ! grep -qs '^eula=true' "$RUN/eula.txt"; then
 	say "note: wrote eula=true to forge/run/eula.txt"
 fi
 
+# On a fresh checkout there is no server.properties yet, and the first boot
+# logs "Failed to load properties from file" with a stack trace before it
+# writes the defaults, which would read as a finding. An empty file loads as
+# all defaults, exactly what that fallback does, without the error.
+if [ ! -e "$RUN/server.properties" ]; then
+	: > "$RUN/server.properties"
+	say "note: created an empty forge/run/server.properties (defaults)"
+fi
+
 IDS=$(ls "$BLOCKSTATES" | sed -n 's/\.json$//p')
 N=$(echo "$IDS" | wc -l)
 pos() {	# index -> "x y z"
