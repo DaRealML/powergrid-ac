@@ -79,18 +79,21 @@ real solver island; `PhasorFit` fits magnitude and phase without using the meter
 ./gradlew :forge:remapJar       # jar at forge/build/libs/powergrid-mc1.21.1-0.6.1.jar
 ```
 
+`./gradlew build` names it `...-0.6.1-<8-char HEAD sha>.jar` instead: `build.gradle` rewrites
+`version` when the `build` task is configured (read from `build.gradle`, not run). The lookup
+assumes `.git` is a directory holding a loose ref file, so in a worktree (where `.git` is a file)
+or with a packed ref the name stays plain.
+
 - **A passing new test proves nothing until you have seen it fail.** Break the thing it guards —
   make the mock return the old value — run it, confirm it fails, restore. Do this every time.
 - **What no test can reach:** block entities, behaviours, sliders, rendering, the config screen,
   networking. Anything there is unverified until a player says otherwise, and commit messages and
   release notes must say so.
-- **The dedicated server is a test target the headless suite cannot be.** `./gradlew :forge:runServer` boots a real
-  NeoForge dedicated server (working directory `forge/run`, gitignored). It is what found both server-only and
-  construction-order crashes that 460 green tests had missed. Feed console commands through stdin with
-  `tail -f cmds.txt | ./gradlew :forge:runServer --console=plain`, `setblock` every id in
-  `forge/src/main/generated/assets/powergrid/blockstates`, `save-all`, restart, and read the log. Commands run
-  from the console, so they must not call `getPlayerOrException()`. The JVM may not exit after `stop` because
-  other mods in the dev environment leave non-daemon `pool-N-thread-M` threads; kill it by hand.
+- **The dedicated server is a test target the headless suite cannot be.** Use the
+  `powergrid-smoke` skill: it boots `:forge:runServer`, `setblock`s every block id, `save-all`s,
+  restarts and scans the logs. It found server-only and construction-order crashes that the
+  466-test suite (ac.15) had missed; 467 since ac.16. Console commands have no player, so they
+  must never call `getPlayerOrException()`.
 - Throwaway probes are fine — write one, run it, read the numbers, **delete it**. Keep the test
   only if it pins something.
 
@@ -115,7 +118,7 @@ git push private ac-implementation
 "/c/Program Files/GitHub CLI/gh.exe" release create v0.6.1-ac.N \
   "/tmp/powergrid-mc1.21.1-0.6.1-ac.N.jar#powergrid-mc1.21.1-0.6.1-ac.N.jar (NeoForge)" \
   -R DaRealML/powergrid-ac --target "$(git rev-parse HEAD)" \
-  --title "..." --notes-file notes.md --prerelease
+  --title "..." --notes-file /tmp/notes-ac.N.md --prerelease
 ```
 
 - Tags are `v0.6.1-ac.N`, N incrementing, always `--prerelease`. `--target` needs the **full** sha.
@@ -137,10 +140,9 @@ short and near the repo: `git worktree add -b ws/<name> /g/Claude/power-grid-ac/
 
 | Trap | What happens | Do this |
 |---|---|---|
-| Removing a finished worktree | `git worktree remove --force` fails with "Filename too long" on the deep build directories | PowerShell: `cmd /c "rd /s /q \?\G:\Claude\power-grid-ac\wt-<name>"`, then `git worktree prune` |
+| Removing a finished worktree | `git worktree remove --force` fails with "Filename too long" on the deep build directories | PowerShell: `cmd /c "rd /s /q \\?\G:\Claude\power-grid-ac\wt-<name>"`, then `git worktree prune` |
 | A workflow script file | The Workflow tool rejects CRLF ("control characters") and any path outside the working directory | Write it LF, under `PowerGrid/logs/`. Python `write_text` on Windows converts to CRLF: write bytes |
-| `
-` inside a JS string written from a python heredoc | Becomes a real newline and the script will not parse | Build the backslash with `chr(92)`, or use the Write tool |
+| A backslash-n inside a JS string written from a Python heredoc | Becomes a real newline and the script will not parse | Build the backslash with `chr(92)`, or use the Write tool |
 | A usage limit mid-run | Agents fail with "session limit"; work is lost unless committed | Tell every agent to commit each unit the moment its tests pass, and put what was left behind in a RESUME notice when retrying |
 | Two agents editing `docs/AC.md` | Merge conflicts | Give each a different anchor section, then integrate with `git cherry-pick <base>..<branch>` (a fast-forward merge for the first) |
 | `git status` in any worktree | `lang/cs_CZ.json` is always modified (case collision) | Never stage it; it blocks `git rebase`, so cherry-pick instead |
@@ -151,9 +153,50 @@ Review every agent branch with three independent lenses before merging: correctn
 (break the code, confirm the tests fail) and conformance (commit style, scope, this table). The
 mutation lens found an unguarded newest-sample bug in the multimeter that 26 green tests missed.
 
+## Agents, ECC and guard rails
+
+Project agents live in `.claude/agents/`. All are read-only except where stated. A session
+rooted in `G:\Claude\power-grid-ac` does **not** load agents from this nested folder (seen
+2026-12-20: "Agent type not found"); it sees them only through a directory junction
+`G:\Claude\power-grid-ac\.claude\agents` pointing here (workspace README, "Working with Claude").
+
+| Agent | Use it when |
+|---|---|
+| `powergrid-reviewer` | Any Java change: inherited-default traps, client/server separation, construction order, NBT persistence, config read at point of use, kernel conformance |
+| `powergrid-physics-reviewer` | Any sim change: sub-tick rates, whole-cycle RMS, aliasing at 20/40/60 Hz, theta-method, one shaft one angle, units, signs. Demands a test that fails on the old code |
+| `powergrid-security-reviewer` | Packets, commands, NBT, config parsing, build/publish config: server-side validation, size bounds, permission levels, no client classes linked from server code, no secrets |
+| `powergrid-test-author` | Writing JUnit 5 tests with `TestHelper.Network` / `PhasorFit`; shows each one fail on the broken code first. Writes files and runs gradle |
+| `powergrid-commit-checker` | Before every commit: staged diff and draft message against **Committing**. Read-only: `git diff --cached`, `git log` for house style and `Fixes:` shas |
+| `powergrid-release-checker` | Before every release: everything under **Releasing**. May build; changes nothing else |
+
+The three review lenses above map onto them: **correctness** = `powergrid-reviewer` +
+`powergrid-physics-reviewer`, **mutation** = `powergrid-test-author`, **conformance** =
+`powergrid-commit-checker`. Dedicated-server checks go through the `powergrid-smoke` skill.
+
+| ECC | Why |
+|---|---|
+| **Use:** `gateguard` (env-tuned), `hookify`, `ecc:planner`, `/plan` (inline), `ecc:code-explorer`, `ecc:code-reviewer`, `ecc:pr-test-analyzer`, `ecc:silent-failure-hunter`, `ecc:type-design-analyzer`, `ecc:comment-analyzer`, `santa-method` (as a rubric only), `strategic-compact`, `context-budget`, `model-route`, `cost-report` | They read, plan, advise or block; none commits or pushes |
+| **Never:** `santa-loop` | Commits fixes and pushes on a pass |
+| **Never:** `pr`, `prp-pr` | Push the branch to `origin`, which is upstream |
+| **Never:** `prp-commit` | Stages with `git add -A` when given no target (the `cs_CZ` collision) |
+| **Never:** `git-workflow`, `orch-*`, `tdd-workflow`, `checkpoint` | Conventional Commits (`feat:`/`fix:`) or checkpoint-named commits, not the kernel style |
+| **Denied in settings:** ECC agents `java-reviewer`, `java-build-resolver`, `tdd-guide`, `commit-reviewer`, `security-reviewer`, `build-error-resolver`, `refactor-cleaner`, `performance-optimizer`, `doc-updater`, `e2e-runner` | They assume Spring/Maven, npm/web or Conventional Commits, and some start unrequested full builds. The project agents cover review, tests, commits and releases; the rest have no replacement and are not needed |
+
+**Guard rails** live in `G:\Claude\power-grid-ac\.claude\`: `settings.json` (ECC env tuning; denies
+the agents above, `git push origin` and `git add -A`) and five hookify rules
+(`hookify.{block-stage-all,block-stage-collision,block-push-upstream,block-gh-outside-fork,block-forbidden-trailers}.local.md`).
+They load only when the session **starts in `G:\Claude\power-grid-ac`**, not in `PowerGrid/`.
+
+**Token hygiene.**
+- `strategic-compact` at phase boundaries (exploration done, fix landed), never mid-task.
+- `model-route`: haiku for mechanical edits such as translations, sonnet for implementation, opus
+  for solver design and deep review.
+- One gradle invocation per worktree at a time; agents that do not need a build do not run one.
+
 ## Performance facts already measured
 
 Three windings at 50 Hz into a six-diode bridge cost 1.1 / 6.9 / 29.9 / 53.1 ms per tick at 8 / 32 /
 64 / 128 sub-ticks, against 0.08 / 0.02 / 0.04 / 0.07 ms on a resistor: any nonlinear element
-(`ISolverHook`: diodes, BJT, tubes, `ArcWire`, transmission-line ports) forces the Newton path at every
-sub-tick. Keep `acMaxSubTicks` low on islands with one until that is fixed.
+(`ISolverHook`: diodes, BJT, tubes, transmission-line ports) forces the Newton path at every
+sub-tick. Keep `acMaxSubTicks` low on islands with one until that is fixed. `ArcWire` and
+`NeonBulbWire` are deliberately **not** hooks (`IStaticResidual`), so arcs keep the linear path.
