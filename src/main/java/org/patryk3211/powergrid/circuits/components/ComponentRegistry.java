@@ -108,9 +108,7 @@ public class ComponentRegistry {
     // Leftover component_items/electron_tube.json still maps create:electron_tube
     // after the component was renamed to triode.
     private static ResourceLocation remapId(ResourceLocation id) {
-        if ("powergrid:electron_tube".equals(id.toString()))
-            return PowerGrid.asResource("triode");
-        return id;
+        return LegacyComponentIds.remap(id);
     }
 
     @NotNull

@@ -32,6 +32,7 @@ import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 import org.patryk3211.powergrid.circuits.components.ComponentRegistry;
+import org.patryk3211.powergrid.circuits.components.LegacyComponentIds;
 import org.patryk3211.powergrid.circuits.schematic.CircuitSchematic;
 import org.patryk3211.powergrid.collections.ModdedBlocks;
 import org.patryk3211.powergrid.collections.ModdedItems;
@@ -66,7 +67,28 @@ public class IncompleteCircuitItem extends Item {
         return assemblyTag;
     }
 
+    // An assembly started before a component was renamed still names the old
+    // id in Missing; ComponentRegistry.get() throws on it and no item maps to
+    // it, so rename it the way PlacedComponent does for schematics.
+    static void remapLegacyIds(CompoundTag assemblyTag) {
+        var missing = assemblyTag.getCompound("Missing");
+        // Copy the keys: getAllKeys() is a live view of the map being edited.
+        for(var key : List.copyOf(missing.getAllKeys())) {
+            var location = ResourceLocation.tryParse(key);
+            if(location == null)
+                continue;
+            var id = LegacyComponentIds.remap(location).toString();
+            if(id.equals(key))
+                continue;
+            // getInt() is 0 for an absent key, so this also merges the counts
+            // of an assembly that somehow holds both ids.
+            missing.putInt(id, missing.getInt(id) + missing.getInt(key));
+            missing.remove(key);
+        }
+    }
+
     private static boolean insertComponent(Level level, CompoundTag assemblyTag, ItemStack component) {
+        remapLegacyIds(assemblyTag);
         var missingComponents = assemblyTag.getCompound("Missing");
         var location = ComponentRegistry.getComponentId(level, component);
         if(location == null)
@@ -141,6 +163,7 @@ public class IncompleteCircuitItem extends Item {
             assemblyTag = makeAssemblyTag(level.registryAccess(), stack.get(DataComponents.CUSTOM_DATA).copyTag().getCompound("Schematic"));
         } else {
             assemblyTag = stack.get(DataComponents.CUSTOM_DATA).copyTag().getCompound("Assembly");
+            remapLegacyIds(assemblyTag);
         }
         tooltip.add(Component.empty());
         tooltip.add(Lang.translate("tooltip.circuit_assembly")
