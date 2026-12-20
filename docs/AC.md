@@ -1427,6 +1427,125 @@ both dropped a voltage proportional to current. Four commits replace that:
 - **Not verified in game:** the spark gap, the HV switch state machine and the arc flash's damage
   and reach. Block entity and entity code cannot run in the test JVM.
 
+#### Thyratrons on alternating current
+
+Upstream 0.6.2 added `ThyratronWire`, a grid-controlled gas tube. Like the arc it is a Norton
+source and not an `ISolverHook`, and it decides from the previous solve in `preSolve()`. But it
+went out only after **two consecutive** sub-ticks below the holding current. That grace is counted
+in sub-ticks. On a DC island one sub-tick is a world tick and nothing notices. On an AC island
+`preSolve()` runs at every sub-tick, and a lit tube conducts both ways, because its offset
+`Vh * G` is unsigned. So every sub-tick of grace was reverse conduction past the current zero.
+With 20 mH in series the tube also struck more than once a cycle (table below). That is
+measured. The cause is most likely the ring described under "Inductive loads" below, started by
+interrupting a larger reverse current; that was traced on the fixed code, not on upstream's.
+
+The fork uses the arc's rule instead: the tube goes out at the **first** sub-tick that sees the
+current below the holding current, with no grace. The `isConverged()` guard stays. Upstream's
+`V <= 0` test is dropped. While lit, `V = Vh + I / G`, so V cannot reach zero until
+`I <= -Vh * G`, and with Vh >= 8 V and G = 50 S that is -400 A or less. The current has passed
+the holding current long before that. `ColdCathodeRegulatorTubeWire` and `NeonBulbWire` keep
+their own two-sub-tick grace; they are untouched here.
+
+`ThyratronAcTest`: 100 V peak at 50 Hz through a load into the tube, grid tied to the cathode
+(strike at 60 V), with the board's defaults Vh = 12 V, Ih = 8.3 mA and G = 50 S. The window is
+500 cycles after a 40-tick warm-up. The loads are 10 Ω, and 10 Ω with 20 mH in series.
+
+| Sub-ticks | Upstream, 10 Ω: reverse samples/cycle, min I | Upstream, 20 mH: strikes/s | Fixed, both loads: strikes/s, reverse samples/cycle |
+|---|---|---|---|
+| 32 | 2, -8.25 A | 80 | 50, 1 |
+| 64 | 2, -4.56 A | 110 | 50, 1 |
+
+The six tests fail on upstream's `preSolve()` and pass on the fix. Upstream's eight DC tests in
+`ThyratronTest` pass unchanged.
+
+**What is left, and how it scales.** Two residuals remain, and both come from deciding on the
+previous solve.
+
+- **Firing lag.** The tube strikes on average about 1.5 steps after the supply crosses the
+  strike voltage: up to one step because the supply is sampled, plus one because the decision
+  uses the previous sub-tick.
+- **Reverse conduction.** There is exactly one reverse sample per cycle, the sub-tick that first
+  sees the zero. It is bounded by how far the supply moves in one step, `A * 2 pi f * dt / R`.
+
+The reverse charge falls roughly as dt², because both its current and its duration are
+proportional to the step. The lag is linear in dt and dominates the error in the mean. Measured
+on the 10 Ω load, by a throwaway probe using the same rig (the test itself runs 32 and 64):
+
+| Sub-ticks | Step | Mean strike (ideal 36.9°) | Min I | Reverse charge/cycle | Mean I (ideal 2.394 A) |
+|---|---|---|---|---|---|
+| 16 | 56.3° | 123.8° | -8.25 A | 15.2 mC | 0.404 A (-83 %) |
+| 32 | 28.1° | 78.8° | -4.10 A | 3.39 mC | 1.726 A (-28 %) |
+| 64 | 14.1° | 59.1° | -2.18 A | 0.94 mC | 2.105 A (-12 %) |
+| 128 | 7.0° | 47.8° | -1.20 A | 0.28 mC | 2.271 A (-5 %) |
+
+Both loads, 10 Ω and 10 Ω with 20 mH, strike exactly 50 times a second at all four rates. For
+scale, the forward charge per cycle is 47.9 mC. At 16 sub-ticks the step is half the 106° window
+in which the anode is above the strike voltage, so phase control there is coarse. A thyratron on
+a mains-frequency island wants `acMaxSubTicks` at 64 or more. Removing the residuals completely
+would need a re-solve inside the sub-tick or a Newton hook, and the hook would cost the island
+the linear fast path (§4). Neither is worth it for a residual that halves with every doubling of
+the rate. That holds for these two loads only. A more inductive load breaks the scaling, as follows.
+
+**Inductive loads of about 0.1 H and up still chatter, on upstream and on the fix.** The
+board's `InductorComponent` runs from 0.1 µH to 1 H with a 0.1 H default, so this is an ordinary
+build. Same rig, `LRSeriesWire(L, 10 Ω)` as the load, measured by a throwaway probe that was then
+deleted; strikes per second against a true 50, at 16 / 32 / 64 / 128 sub-ticks:
+
+| L | Upstream | Fixed | Fixed, `integrationTheta` = 1 |
+|---|---|---|---|
+| 20 mH | 50 / 80 / 110 / 230 | 50 / 50 / 50 / 50 | 50 / 50 / 50 / 50 |
+| 0.1 H | 50 / 100 / 150 / 300 | 75 / 110 / 150 / 219 | 50 / 50 / 50 / 50 |
+| 0.5 H | 60 / 100 / 150 / 250 | 70 / 100 / 145 / 170 | 50 / 50 / 50 / 50 |
+| 1 H | 60 / 100 / 150 / 250 | 60 / 103 / 155 / 180 | 50 / 50 / 50 / 50 |
+| 2 H | 60 / 100 / 150 / 250 | 60 / 110 / 130 / 450 | 50 / 50 / 50 / 50 |
+| 5 H | 50 / 110 / 150 / 300 | 60 / 100 / 210 / 450 | 50 / 50 / 50 / 450 |
+
+It gets worse as the rate goes up, the opposite of the residuals above. The fix carries fewer
+reverse samples than upstream throughout (0.1 H at 64 sub-ticks: 145 a second against 350), but
+it does not cure the chatter. A per-sub-tick trace at 0.5 H and 64 sub-ticks shows the
+mechanism. The tube goes out on the one reverse sample, -0.16 A. Forcing the inductor current to
+zero in one step puts +275 V across the inductor and the anode at -366 V. On the next step the
+theta-method's history term, `(1 - theta) / theta` = 0.82 times the last voltage with the sign
+flipped, swings the inductor to -225 V. That lifts the anode to +147 V in the middle of the
+reverse half-cycle, over the 60 V strike, and the tube restrikes and conducts in reverse. The
+20 mH load rings too (+92 V, -76 V, +62 V, ...), but its ring is smaller than the reverse supply,
+so the anode never reaches 60 V. The right-hand column is the evidence that the ring is the
+cause: with backward Euler, which does not ring, the chatter goes away except in the corner
+below. That column changed `ITimeAwareWire.DEFAULT_THETA` for the probe only. Setting
+`integrationTheta` to 1 in game is not a fix, because it brings back the 37° phase error of
+§3.14.
+
+**A latching corner.** The first solve after a strike applies only theta of the step's voltage
+to the inductor, so the current there is about `theta * (V - Vh) * dt / L`. If that is below
+the holding current, the fixed tube goes out at once and never latches. With a 60 V strike,
+that happens at 2 H and 128 sub-ticks (about 5.2 mA against Ih = 8.3 mA) and at 5 H and 64.
+Mean anode current there is 0.0003 A at 2 H/128 and 0.0002 A at 5 H/64. Upstream's grace let
+it conduct something, 0.0705 A and 0.0153 A, and backward Euler gives 0.0886 A and 0.0327 A.
+Upstream chatters in this corner too, so it is a narrow regression inside a region that was
+already broken. It lies beyond the board inductor's 1 H and the default `acMaxSubTicks` of 64.
+A grid-lowered strike voltage near Vh shrinks `V - Vh` and would move the corner to much smaller
+inductances. That follows from the formula and was not measured.
+
+Two latching graces were tried and not adopted:
+
+- **Skip the holding test on the first solve after a strike.** It latches 2 H at 128
+  (0.0914 A, 50 a second), but 5 H at 128 still strikes 300 times a second. It also adds a
+  second reverse sample to every restrike the ring causes: 0.1 H at 64 goes from -1.17 A to
+  -1.71 A minimum and from 145 to 160 reverse samples a second, and 20 mH at 16 sub-ticks falls
+  from 0.164 A to 0.057 A mean.
+- **The same grace, only while the current is forward.** The 10 Ω and 20 mH figures do not
+  change, and 2 H at 128 latches. But 5 H at 128 still strikes 150 times a second, and inside
+  the chatter region it moves both ways (0.1 H at 64: 150 to 120; 1 H at 64: 155 to 170).
+
+Neither one touches the ring, which is the actual cause. The usual cure in circuit simulators
+is a backward-Euler step, or a reset of the history term, on a branch whose current has just
+been switched. That changes every reactive branch the solver has. It has not been tried or
+measured here.
+
+- **Not verified in game.** `ThyratronComponent` still samples `isLit()` once per world tick for
+  the block's LIT state and fire sound, so on AC those alias (the contactor row of §3.13). That
+  is a separate change.
+
 ---
 
 ## 4. The linear fast path

@@ -61,15 +61,16 @@ public class ThyratronWire extends ColdCathodeRegulatorTubeWire {
         if (litTicks <= 0) {
             if (emission > EMISSION_FIRE_THRESHOLD && V > strikeVoltage()) {
                 updateConductance(dischargeConductance);
-                litTicks = 2;
+                litTicks = 1;
             }
-        } else if (I < holdingCurrent || V <= 0) {
-            if (--litTicks <= 0) {
-                updateConductance(OFF_CONDUCTANCE);
-                litTicks = 0;
-            }
-        } else {
-            litTicks = 2;
+        } else if (I < holdingCurrent) {
+            // Out at the first sub-tick below the holding current, as ArcWire does at its zero.
+            // A grace counted in sub-ticks is a duration that varies with the AC sub-tick rate, and
+            // the lit tube conducts both ways, so each sub-tick of grace was reverse conduction
+            // past the current zero (docs/AC.md 3.18). No V <= 0 test: lit, V = Vh + I / G,
+            // which cannot reach zero before I has fallen below the holding current.
+            updateConductance(OFF_CONDUCTANCE);
+            litTicks = 0;
         }
     }
 
