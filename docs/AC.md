@@ -30,6 +30,7 @@ shipped defaults every DC network is solved exactly as it was before.
    - [3.15 Three-phase](#315-three-phase)
    - [3.16 Why a generator's reading moves](#316-why-a-generators-reading-moves-and-how-much-of-it-is-real)
    - [3.17 Reading AC through the multimeter and the creative source](#317-reading-ac-through-the-multimeter-and-the-creative-source)
+   - [3.18 Electric arcs](#318-electric-arcs)
 4. [The linear fast path](#4-the-linear-fast-path)
 5. [Player-facing controls](#5-player-facing-controls)
    - [5.1 Pole-pair slider on the alternator](#51-pole-pair-slider-on-the-alternator)
@@ -58,18 +59,25 @@ that is what brought you here. §9–§11 are what was deliberately not done, an
 | Per-network sub-tick rates | `ISubTickRate`, `ElectricalNetwork`, `WorldNetworks` | Backend-agnostic |
 | Alternator | `AlternatorCoupling` | Backend-agnostic |
 | RMS / apparent power / power factor | `AbstractElectricWire` | Backend-agnostic |
-| Alternator block | `AlternatorBlock`, `CommutatorBlockEntity` | Compiles; not runtime-tested |
+| Alternator block | `AlternatorBlock`, `CommutatorBlockEntity` | Used in game by testers (§3.16); placed on the dev dedicated server; not run in a client by the author |
 | AC voltage source | `ACVoltageSourceCoupling` | Backend-agnostic — §3.8 |
 | AC current source | `ACCurrentSourceNode` | Backend-agnostic — §3.8 |
 | Reactive components under AC | `CapacitorWire`, `InductorWire`, `CRSeriesWire`, `LRSeriesWire` | Already correct; two defects fixed — §3.9 |
-| Pole-pair slider | `AlternatorPolePairsBehaviour` | Compiles; not runtime-tested — §5.1 |
-| Multimeter trace screen | `MultimeterTrace`, `MultimeterScreen` | In-game tested; five defects since fixed — §5.2 |
+| Pole-pair slider | `AlternatorPolePairsBehaviour` | Used in game by testers; the slider fix not re-checked in a live client — §5.1, §5.4 |
+| Multimeter trace screen | `MultimeterTrace`, `MultimeterScreen` | Used in game by testers, whose reports drove fixes; no fix re-checked in a live client — §5.2, §3.17 |
 | Motor inductive reactance | `ElectricMotorBlockEntity`, `ConstantSpeedMotorBlockEntity` | Backend-agnostic — §3.11 |
 | Phasors / complex impedance | `MultimeterPhasor` | Measurement only, not a solver — §3.10 |
 | Rectification | *nothing added* — `PNJunctionWire` already does it | — |
 | Three-phase windings | `AlternatorCoupling`, `RotorBehaviour`, `CommutatorBlockEntity` | Backend-agnostic; slider not runtime-tested — §3.15, §5.4 |
 | Three-phase transformer banks | *nothing added* — three transformers already are one | Verified by test — §3.15 |
 | AC sources on the game clock | `ACVoltageSourceCoupling`, `ACCurrentSourceNode`, `WorldNetworks` | Backend-agnostic — §3.8, §3.15 |
+| Sub-tick scheduler and tick-budget governor | `SubTickScheduler`, `RateLadder`, `SolveGovernor` | Governor on by default, fine rates opt-in; headless-tested — §3.7, §4 |
+| Parallel island stepping | `ParallelIslandStepping` | Opt-in (`parallelIslands`, off by default) — §4 |
+| Fill-reducing sparse LU | `OrderedSparseLu` | Java backend — §4 |
+| Low-rank Newton updates | `LowRankUpdate` in `JavaMNA` | Java backend — §4 |
+| Electric arcs | `ArcWire`, `ArcFlash`, spark gap, HV switch | Not verified in game — §3.18 |
+| Coil state saved across chunk reloads | 13 coil-carrying block entities and circuit components (`e8f5e0a5`) | NBT round-trip not verified in game |
+| Dedicated-server safety | `MultimeterSamplesS2CPacket` via `ClientSideAccess` (`3a79e3dd`) | Dev dedicated server boots; pinned by `PacketsStayServerSafeTest` |
 
 The magnetic (T-model) transformer from the feasibility assessment is **not** included. See §9.
 
@@ -149,7 +157,7 @@ convention `GeneratorCoupling` already uses.
 
 Without series inductance, two alternators in parallel are two ideal sources fighting each
 other and any phase difference produces a current limited only by winding resistance. The
-armature inductance uses the same backward-Euler companion model as `InductorWire`.
+armature inductance uses the same companion model as `InductorWire`, stamped longhand.
 
 The source row is `V+ - V- - R*i = e`. Adding inductance:
 
@@ -163,19 +171,24 @@ with `di/dt ≈ (i - i_prev)/dt`:
 V+ - V- - (R + L/dt) * i  =  e - (L/dt) * i_prev
 ```
 
-So the stamp is two terms:
+That is the backward-Euler case. The code uses the theta-method (§3.14), of which backward Euler
+is `theta = 1`, so the stamp is two terms:
 
 | Term | Goes to |
 |---|---|
-| `R + L/dt` | the source row's diagonal (via `setResistance`) |
-| `e + (L/dt) * i_prev` | the right-hand side (via `addStaticResidual`) |
+| `R + L/(theta*dt)` | the source row's diagonal (via `setResistance`) |
+| `e - (L/(theta*dt)) * i_prev - ((1-theta)/theta) * v_prev` | the right-hand side (via `addStaticResidual`) |
+
+The history term is **subtracted**. This table once showed it added, which is the bug §3.14
+("The alternator's armature reactance was broken") describes and `ArmatureReactanceTest` pins.
 
 This is the honest version of what `GeneratorCoupling`'s synthetic `backEmf` resistance was
 reaching for — its own comment says it "should result in an inductor like behaviour". The DC
 generator is untouched; `AlternatorCoupling` simply never engages that path
 (`setField()` is overridden not to compute `backEmf`, so it stays identically zero).
 
-Default is `L = 0`, which disables the companion entirely and costs nothing.
+`L = 0` disables the companion entirely and costs nothing. That is the value with no config
+loaded (the test suite); in game `CSolver.acArmatureInductance` defaults to 0.02 H.
 
 ### 3.5 RMS metering
 
@@ -221,7 +234,7 @@ the top of the range is `272/60 = 4.53 Hz`, which at 32 samples/cycle needs 8 su
 |---|---|---|---|
 | 60 | 1 | 1.0 Hz | 2 |
 | 272 | 1 | 4.53 Hz | 8 |
-| 272 | 4 | 18.1 Hz | 32 (clamped to `acMaxSubTicks`, default 16) |
+| 272 | 4 | 18.1 Hz | 32 (under `acMaxSubTicks`, default 64 since ac.2; the original default of 16 clamped it) |
 
 Low frequency is a feature, not a compromise: it is the natural frequency of Create's machinery,
 it is cheap, and it is legible — lamps visibly flicker and a synchroscope pointer is readable.
@@ -244,10 +257,14 @@ between two islands only once *both* ends report solved. If the ends ran at diff
 faster end would solve repeatedly between exchanges and carry stale state. `TransmissionLinePort`
 therefore declares `requiresLockstep()`, and any island holding one is pulled up to `N_max`.
 
-> This is deliberately conservative: rather than computing connected components of the line
-> graph, *every* island carrying a port goes to `N_max`. It never under-steps, and it only costs
-> anything in worlds that actually run transmission lines alongside an alternator. A union-find
-> over the lines would tighten it and is the obvious follow-up.
+> As first written this was deliberately conservative: *every* island carrying a port went to
+> `N_max`. That follow-up is done (ac.8). `SubTickScheduler` (which `WorldNetworks.preTick` now
+> calls) groups islands by union-find over `ElectricalNetwork.collectLockstepPartners()`, and each
+> group runs at its fastest member's rate. What remains: an element that needs lockstep but cannot
+> name its partner still falls back to the whole-world pull, `conservativeLockstep` restores the
+> old rule for differential tests, and lockstep islands always step sequentially, never on the
+> thread pool. See [perf/scheduling.md](perf/scheduling.md) §2.3 and
+> [perf/threading.md](perf/threading.md) §2.2.
 
 ### 3.8 Standalone alternating sources
 
@@ -456,11 +473,12 @@ and cannot be reversed without a DC component.
 
 #### Two limitations worth knowing before trusting a number
 
-**The reactance is only as good as the sampling, and the shipped defaults are coarse.**
-`acSamplesPerCycle` is 32 and `acMaxSubTicks` is 16, so an island is solved at most 16 times per
-world tick. With `rotorRPMMax = 272` and up to 16 pole pairs the electrical frequency reaches
-72.5 Hz — about **4.4 solver samples per cycle**. Backward Euler then overstates both the
-impedance and the real power. Measured against the shipped motor resistance of 25.6 Ω:
+**The reactance is only as good as the sampling.** The table below was measured before ac.2,
+at the then-default ceiling of 16 (`acSamplesPerCycle` 32, `acMaxSubTicks` 16) and with backward
+Euler; the defaults are now 64 (`CSolver.acMaxSubTicks`) and theta 0.55 (§3.14). At 16 an island
+is solved at most 16 times per world tick. With `rotorRPMMax = 272` and up to 16 pole pairs the
+electrical frequency reaches 72.5 Hz — about **4.4 solver samples per cycle**. Backward Euler then
+overstates both the impedance and the real power. Measured against the motor resistance of 25.6 Ω:
 
 | Pole pairs | f (Hz) | samples/cycle | PF theory | PF measured | Real power error |
 |---:|---:|---:|---:|---:|---:|
@@ -471,9 +489,12 @@ impedance and the real power. Measured against the shipped motor resistance of 2
 | 16 | 72.5 | 4.4 | 0.214 | 0.763 | **+239%** |
 
 Below about 4 pole pairs the model is sound. Above it the reported power factor drifts back
-towards a resistor's and the figure handed to `ThermalBehaviour` is not trustworthy. Raise
-`acMaxSubTicks` to run motors from high pole-pair alternators.
-`reactanceDegradesAtTheShippedSubTickCeiling` pins this rather than leaving it to be discovered.
+towards a resistor's and the figure handed to `ThermalBehaviour` was not trustworthy at that
+setting. Under today's defaults the `motorTimeConstant` config comment (`CElectricity`) gives
+76.1° of lag against a true 77.6° and 1.07× the real power at 16 pole pairs; that figure is
+quoted from the comment, not re-measured here.
+`reactanceDegradesAtTheShippedSubTickCeiling` pins the 16-sub-tick case, which is still the
+headless fallback (`AcSampling.DEFAULT_MAX_SUB_TICKS`) when no config is loaded.
 
 **The load/power-factor relationship is inverted relative to a real machine.** L is fixed while
 `motorDynamicResistance` scales R from 25.6 Ω at full load to 512 Ω at idle, so power factor
@@ -1380,6 +1401,32 @@ behavior the whole of §3.17 depends on (verified earlier in this section), and 
 whether the needle and tooltip really do read correctly the moment the graph is closed -- needs a
 live client and has not been run.
 
+### 3.18 Electric arcs
+
+The spark gap was a fixed 1 Ω `SwitchedWire` and the HV switch a random 0.5–5 Ω resistance, so
+both dropped a voltage proportional to current. Four commits replace that:
+
+| Commit | What |
+|---|---|
+| `1d4d5b36` | `ArcWire`: electrode fall plus column gradient times gap length, plus a small channel resistance. Measured: 20× the current gives 8.6 % more arc voltage |
+| `466abad5` | `SparkGapBlockEntity` builds an `ArcWire`; the setting becomes a gap length through `arcDielectricStrength`; arc power reaches `ThermalBehaviour` |
+| `7ce36f7a` | `ArcFlash`: cutting a live wire or unplugging a live cord releases arc energy, falling as 1/r² |
+| `20a83fea` | `HvSwitchBlockEntity`: an `ArcWire` in parallel with the contacts replaces the random resistance and random clearing |
+
+- **Stamped as a Norton source, not an `ISolverHook`.** Fixed conductance plus a static residual,
+  so an island with an arc keeps the linear fast path (§4).
+- **AC extinguishes, DC does not.** The arc goes out at a current zero, detected by the current's
+  sign changing between two sub-ticks (never by magnitude, which misses zeros at 72.5 Hz), and
+  restrikes only if the voltage beats a reignition level recovering over `arcDeionisationTime`.
+- Config: `arcElectrodeFall`, `arcColumnGradient`, `arcChannelResistance`,
+  `arcDielectricStrength`, `arcDeionisationTime`, `arcFlashJoulesPerDamage`,
+  `arcFlashPartingTime` (`CElectricity`).
+- **Verified:** `ArcWireTest` (7 tests) covers `ArcWire`; `ArcFlash` evaluates the same voltage
+  law, so it is covered only indirectly. Placing a spark gap threw an NPE from `466abad5` until
+  `3a79e3dd`, found on the dev dedicated server.
+- **Not verified in game:** the spark gap, the HV switch state machine and the arc flash's damage
+  and reach. Block entity and entity code cannot run in the test JVM.
+
 ---
 
 ## 4. The linear fast path
@@ -1414,6 +1461,18 @@ collapses to the zero state rather than propagating NaN.
 depends on network size and on how much time is spent inside the solve versus around it.
 
 The nonlinear (Newton) path is written up, with measurements, in [perf/newton.md](perf/newton.md).
+
+### Performance work
+
+Later work, each with its own measurements, in `docs/perf/`:
+
+| File | Covers |
+|---|---|
+| [scheduling.md](perf/scheduling.md) | `RateLadder`, the `SolveGovernor` tick budget, `SubTickScheduler` and the lockstep union-find |
+| [kernel.md](perf/kernel.md) | The linear solve path and per-sub-tick overhead, including `OrderedSparseLu` |
+| [newton.md](perf/newton.md) | Nonlinear solves: Newton systems as a low-rank update (`LowRankUpdate`) |
+| [threading.md](perf/threading.md) | Opt-in parallel island stepping (`ParallelIslandStepping`, `parallelIslands`) |
+| [audit.md](perf/audit.md) | Per-tick costs outside the solver |
 
 ---
 
@@ -1828,7 +1887,7 @@ left as they were written and describe the multimeter as it was before the chang
 ("Nine samples a cycle drawn as a trace is a staircase", "Mains frequency still wants 128 for a
 smooth trace"); the paragraph "The ring, and how the trace is drawn" above, which says a column is
 always the minimum and maximum of its samples; the row for this feature in the table in section 1
-("five defects since fixed", which does not count this one); the file list in section 6, which
+("five defects since fixed", which does not count this one; since reworded); the file list in section 6, which
 does not name `TraceReconstruction` or its test; and the "78 new tests" of section 7. The
 multimeter's own cap on samples is `multimeterSubTickSamples`, not `acMaxSubTicks`, so raising the
 latter alone never changed what the multimeter drew. Two code comments that said the same as 3.16
@@ -1913,13 +1972,18 @@ block still read 0.
 | `sim/node/ITimeAwareWire.java` | Rate-independent `leakageFactor()`; `getTheta()`/`thetaRatio()` replace `TRAPEZOID_APPROX`, §3.14. |
 | `sim/special/{Capacitor,Inductor,CRSeries,LRSeries}Wire.java` | Corrected trapezoidal expressions; rate-independent leakage, §3.9. |
 | `electricity/creative/CreativeSourceBlockEntity.java` | Both creative sources are now real alternating components; AC works on the current source too, §3.8. |
-| `config/CSolver.java` | `acSamplesPerCycle` (32), `acMaxSubTicks` (16). |
+| `config/CSolver.java` | `acSamplesPerCycle` (32), `acMaxSubTicks` (64; was 16, then 32 in `f85989b8`, 64 in `4481093b`), `acArmatureInductance` (0.02 H); scheduler, governor and threading knobs (`acFineRates`, `solveBudgetGovernor`, `solveBudgetMs`, `parallelIslands*`). |
 | `inductionrotor/CommutatorBlockEntity.java` | Picks the coupling class by block; pushes the sampling policy; does not flip terminal polarity for an alternator. Alternators are never proxies of another commutator, and carry a winding-angle slider; the shaft angle moved to the rotor, §3.15. |
 | `rotor/RotorBehaviour.java` | Keeps and saves the shaft angle every winding reads, §3.15. |
 | `sim/special/IRotor.java` | `getShaftAngle()`/`getShaftTick()`, defaulting to "no angle". |
 | `transformer/TransformerBlockEntity.java`, `variac/VariacBlockEntity.java` | Heating and hum from RMS current, §3.15. |
 | `commands/SourceCommand.java` | Optional `phase` argument, §3.15. |
 | `collections/ModdedBlocks.java`, `ModdedBlockEntities.java` | Registers the alternator, reusing the commutator's models and block-entity type. |
+| `electricity/WorldNetworks.java` (later) | `preTick()` hands rate choice and stepping to `SubTickScheduler`, and reads the `parallelIslands*` knobs per tick. |
+| `sim/solver/JavaMNA.java`, `DynamicallyTypedMatrix.java` (later) | Newton via `LowRankUpdate`; sparse LU via `OrderedSparseLu` — §4. |
+| `electricity/{sparkgap/SparkGapBlockEntity,electricswitch/HvSwitchBlockEntity,wire/BaseWireEntity,wire/powercord/CordEntity}.java` | Arcs, §3.18. |
+| 13 coil-carrying block entities and circuit components | Save and restore coil current (`e8f5e0a5`). |
+| `network/packets/MultimeterSamplesS2CPacket.java` | Reads the client level through `ClientSideAccess`, so a dedicated server can link it (`3a79e3dd`). |
 
 ### Added
 
@@ -1938,6 +2002,11 @@ block still read 0.
 | `test/.../WyeDeltaSystemTest.java` | Wye and delta on a G_MIN network with nothing grounded; 24 tests, §3.15. |
 | `equipment/multimeter/MultimeterTrace.java` | Client-side ring buffer of readings, §5.2. |
 | `equipment/multimeter/MultimeterScreen.java` | The plot itself; plain `Screen`, no menu. |
+| `sim/schedule/{SubTickScheduler,RateLadder,SolveGovernor}.java` | Scheduler, rate ladder and tick-budget governor; [perf/scheduling.md](perf/scheduling.md). |
+| `sim/ParallelIslandStepping.java` | Opt-in thread-pool stepping; [perf/threading.md](perf/threading.md). |
+| `sim/solver/OrderedSparseLu.java`, `sim/solver/LowRankUpdate.java` | [perf/kernel.md](perf/kernel.md), [perf/newton.md](perf/newton.md). |
+| `sim/special/ArcWire.java`, `electricity/arc/ArcFlash.java`, `test/.../ArcWireTest.java` | Arcs, §3.18. |
+| `test/.../PacketsStayServerSafeTest.java` | Fails on any client-typed member reference in a packet class. |
 | `test/.../AlternatorTest.java`, `LinearFastPathTest.java`, `ReactiveAcTest.java`, `AcSourceTest.java`, `PhasorTest.java`, `ProbeSamplerTest.java`, `MotorReactanceTest.java`, `ReactivePhaseTest.java` | 54 tests, §7. |
 
 ### Why `AlternatorCoupling extends GeneratorCoupling`
@@ -1957,7 +2026,11 @@ which is why it was not taken here.
 ## 7. Verification
 
 Tests run against the real solver with no Minecraft present, using the existing `TestHelper`
-harness. **78 new tests, all passing.**
+harness. **78 new tests, all passing** when this section was written; the table below is that
+first set. Counts elsewhere in this file (141 later in §7, 466 in §3.17) are as of the commit that wrote them.
+
+**Current: 467 tests at ac.16, 0 failures, 1 skipped (`SolverGoldenTest.regenerate`), run
+2026-12-20.**
 
 | Test | Asserts |
 |---|---|
@@ -2023,7 +2096,7 @@ inspection. That is what makes them regression tests rather than descriptions.
 **Regression check.** The suite has **15 pre-existing failures on upstream `4acf0805`**. This was
 confirmed by running the same suite in a clean worktree at that commit: the failing test names
 *and their assertion messages* are byte-identical before and after these changes. Totals go from
-63 tests / 48 passing to **141 / 141** — the suite is green for the first time. Fourteen failures had been carried since before this branch: five were one bug in `updateConductance` skipping every grounded wire, five were one unguarded `ModdedConfigs.server()` dereference, and four were assertions that could not pass. None was caused by the AC work, verified by running the suite at the branch base and diffing outcomes test by test. **Zero new failures**, and one pre-existing failure fixed:
+63 tests / 48 passing to **141 / 141** (at the time) — the suite is green for the first time. Fourteen failures had been carried since before this branch: five were one bug in `updateConductance` skipping every grounded wire, five were one unguarded `ModdedConfigs.server()` dereference, and four were assertions that could not pass. None was caused by the AC work, verified by running the suite at the branch base and diffing outcomes test by test. **Zero new failures**, and one pre-existing failure fixed:
 guarding a null field provider in `GeneratorCoupling.preSolve` makes upstream
 `SolverTests.testGenerator` pass, taking the pre-existing count from 15 to 14.
 
@@ -2035,11 +2108,13 @@ now take it, and their numbers did not move.
 
 ### What was NOT verified
 
-- **The game was never launched.** The block compiles and is registered, but no in-world
-  behaviour has been observed — not placement, not rendering, not wiring, not the assembly.
-- **Neither UI has been seen.** The pole-pair slider and the multimeter screen compile and are
-  wired, but no widget has ever been drawn. The value-box placement on the commutator model in
-  particular is a guess at voxel coordinates and wants checking in game.
+- **The author never ran a game client.** As first written, nothing had been observed in world.
+  Since then testers have used the alternator, its sliders and the multimeter screen, and their
+  reports and screenshots drove the fixes in §3.16, §3.17, §5.2 and §5.4. None of those fixes has
+  been re-checked in a live client. The dev dedicated server has placed every block and reloaded
+  the world cleanly (`3a79e3dd`), with no client attached.
+- **The UIs are known only from tester reports.** The value-box placement on the commutator
+  model in particular is a guess at voxel coordinates and wants checking in game.
 - **Nothing was profiled.** Every performance claim is an operation count.
 - **The native backend was not built or run.** See §8.
 - **Two alternators have never been paralleled.** Phase-locking is the design's most interesting
@@ -2140,8 +2215,9 @@ single-phase loads.
 
 **Rectifier block.** None added — `PNJunctionWire` already exists and a bridge can be built from
 it. Note that any network containing one is nonlinear, so it keeps the full Newton path at every
-sub-tick; a rectifier on a 16-sub-tick AC island is the real performance cost of this feature and
-should be placed deliberately.
+sub-tick; a rectifier on an AC island at up to `acMaxSubTicks` sub-ticks (64 by default) is the
+real performance cost of this feature and should be placed deliberately. The Newton path has since
+been made cheaper, measured in [perf/newton.md](perf/newton.md).
 
 ---
 
@@ -2191,8 +2267,8 @@ sub-tick electromechanical transients should know this before relying on them.
 2. **Should EMF peak scale with pole pairs?** §3.2.
 3. **Is inheriting `AlternatorCoupling` from `GeneratorCoupling` acceptable**, or would you prefer
    a shared abstract base? §6.
-4. **Should the lockstep rule use a real union-find** over transmission lines, or is the
-   conservative "any port ⇒ max rate" acceptable? §3.7.
+4. ~~**Should the lockstep rule use a real union-find** over transmission lines?~~ Done in ac.8:
+   `SubTickScheduler` groups islands by union-find over the lines. §3.7.
 5. **Usage complexity.** The maintainer's stated objection in issue #936 is a design position
    about the mod's audience, not a technical one, and nothing here answers it. AC introduces
    synchronisation, power factor and rectification as things players must understand.
