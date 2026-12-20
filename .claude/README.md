@@ -44,7 +44,7 @@ whenever a change touches a packet, a command or NBT read from the network.
 
 The local guard rails are **not shipped**. They live in the parent folder of this checkout
 (`.claude/settings.json` and five `hookify.*.local.md` rules) and only load when a session starts
-there. They block staging everything, staging the `cs_CZ`/`cs_cz` lang collision, pushing upstream
+there. They block staging everything, `git commit -a`, pushing upstream
 `origin`, `gh` release/PR commands aimed at any repo but this fork, and forbidden commit trailers,
 and they deny ECC agents that the project agents replace. Per-user memory is also local.
 

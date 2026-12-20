@@ -12,7 +12,7 @@ AI-written; no human has reviewed it.
 | | |
 |---|---|
 | Path | `G:\Claude\power-grid-ac\PowerGrid` (Git Bash: `/g/Claude/power-grid-ac/PowerGrid`) |
-| Branch | `ac-implementation`, base `4acf0805` |
+| Branch | `ac-implementation`. Forked from `4acf0805` (upstream 0.6.1); upstream 0.6.2 for 1.21.1 (`0938be06`) merged in at `4036bf5c`. Update by merging upstream's `architectury-1.21.1/dev` tip, never by rebasing (published tags hang off this history) |
 | Publish to | remote **`private`** = `DaRealML/powergrid-ac` (public repo). **Never push `origin`** — that is upstream |
 | Stack | Minecraft 1.21.1, NeoForge, Create `[6.0.9,6.1.0)`, Architectury 13.0.8+. Java 21. Fabric is not built |
 | Design doc | `docs/AC.md` — every decision with the measurement behind it. **Read the section you are about to touch, and update it when you change behaviour** |
@@ -42,7 +42,7 @@ Each row was found by a player in game, not by a test. **Add a row when a new on
 | New translation key | `lang/default/*.json` is **not** what ships. The jar carries the datagen output | Add the key to `forge/src/main/generated/assets/powergrid/lang/en_us.json` **and** `en_ud.json` (upside-down; copy glyphs from an existing entry) |
 | Config read in `buildCircuit` | The component keeps the copy, so changing the setting in game does nothing until the block is replaced or the world reloads | Read config **at the point of use**, null-guarded like `AcSampling.configuredMaxSubTicks()` |
 | Two value boxes on one face | A side face is 10x12 px and Create hit-tests a box as a sphere of `scale/2` = 4 px radius, so they overlap | One box per face (`getClockWise()` / `getCounterClockWise()`) |
-| `git add -A` | `cs_CZ.json` and `cs_cz.json` collide on Windows and leave a permanently dirty file | Stage files by name, always |
+| `git add -A` | Sweeps in whatever else is dirty: `runData` rewrites every generated file with LF endings, and until the 0.6.2 merge `cs_CZ.json`/`cs_cz.json` collided on Windows | Stage files by name, always. A merge whose upstream side deletes a file that differs only in case from one you keep may still trip over it: `git checkout` the file git complains about, merge, then `git checkout` its twin |
 | A coil built with `connectCoil()`/`new LRSeriesWire(...)`, or a capacitor/inductor outside the circuit-board component system | The wire itself models stored energy correctly (current or voltage persists between sub-ticks), but nothing saves that state to NBT by default — it silently resets to zero on every chunk reload unless the owning block entity's `read`/`write` explicitly round-trips it | Add a field, load it in `read`, apply it with `wire.setCurrent(...)` in `buildCircuit` then zero the field (so a later rebuild with no fresh `read` cannot clobber live state), and save `wire.current()` in `write`. `WindingBlockEntity` already does the full version (`setCurrent(I, Vprev)` + `getVprev()`, preserving the theta-method history term too); every other coil-having block entity was missing this until it was audited and fixed for all 13 of them at once |
 | A packet handler (or any class a server links) reading `mc.level` / `mc.player`, or any other client-typed field or method | The JVM verifier loads `ClientLevel` to check it is assignable to `Level`, and does so while the packet is *linked* -- when `ModPackets` registers it -- so a dedicated server refuses (`Attempted to load class ... ClientLevel for invalid dist DEDICATED_SERVER` at `ModPackets.<clinit>`) and the whole mod fails to construct. Singleplayer never shows it | Go through `ClientSideAccess.world()` / `.player()`, a class a server never loads. `PacketsStayServerSafeTest` pins this for `network.packets`; anywhere else, boot the dev server (see Testing) |
 | A field read in `buildCircuit()` that is set after `super.addBehaviours()`, or declared with an initialiser | `ElectricBehaviour`'s constructor calls `buildCircuit()` from inside `super(...)`, before this class's field initialisers run. A field assigned after `super.addBehaviours()` is still null, an initialiser-declared array/object is null, and placing the block throws a `NullPointerException` (spark gap since `466abad5`, modular display since ac.11) | Build the behaviour *before* `super.addBehaviours()` and add it to the list after; leave state `buildCircuit` reads without an initialiser and reach it through a lazy accessor. `/setblock` every block on the dev server to find these |
@@ -76,10 +76,10 @@ real solver island; `PhasorFit` fits magnitude and phase without using the meter
 ```bash
 ./gradlew test --rerun          # whole suite, forced
 ./gradlew compileJava           # includes the forge subproject
-./gradlew :forge:remapJar       # jar at forge/build/libs/powergrid-mc1.21.1-0.6.1.jar
+./gradlew :forge:remapJar       # jar at forge/build/libs/powergrid-mc1.21.1-<mod_version>.jar (0.6.2)
 ```
 
-`./gradlew build` names it `...-0.6.1-<8-char HEAD sha>.jar` instead: `build.gradle` rewrites
+`./gradlew build` names it `...-<mod_version>-<8-char HEAD sha>.jar` instead: `build.gradle` rewrites
 `version` when the `build` task is configured (read from `build.gradle`, not run). The lookup
 assumes `.git` is a directory holding a loose ref file, so in a worktree (where `.git` is a file)
 or with a packed ref the name stays plain.
@@ -92,7 +92,8 @@ or with a packed ref the name stays plain.
 - **The dedicated server is a test target the headless suite cannot be.** Use the
   `powergrid-smoke` skill: it boots `:forge:runServer`, `setblock`s every block id, `save-all`s,
   restarts and scans the logs. It found server-only and construction-order crashes that the
-  466-test suite (ac.15) had missed; 467 since ac.16. Console commands have no player, so they
+  466-test suite (ac.15) had missed, and on the 0.6.2 merge an upstream design-table crash on
+  chunk load that 480 green tests could not reach. Console commands have no player, so they
   must never call `getPlayerOrException()`.
 - Throwaway probes are fine — write one, run it, read the numbers, **delete it**. Keep the test
   only if it pins something.
@@ -113,15 +114,19 @@ Standing authorisation: push, build and publish without asking. Never to `origin
 
 ```bash
 ./gradlew test --rerun && ./gradlew :forge:remapJar
-cp forge/build/libs/powergrid-mc1.21.1-0.6.1.jar /tmp/powergrid-mc1.21.1-0.6.1-ac.N.jar
+V=$(sed -n 's/^mod_version=//p' gradle.properties)    # 0.6.2
+cp forge/build/libs/powergrid-mc1.21.1-$V.jar /tmp/powergrid-mc1.21.1-$V-ac.N.jar
 git push private ac-implementation
-"/c/Program Files/GitHub CLI/gh.exe" release create v0.6.1-ac.N \
-  "/tmp/powergrid-mc1.21.1-0.6.1-ac.N.jar#powergrid-mc1.21.1-0.6.1-ac.N.jar (NeoForge)" \
+"/c/Program Files/GitHub CLI/gh.exe" release create v$V-ac.N \
+  "/tmp/powergrid-mc1.21.1-$V-ac.N.jar#powergrid-mc1.21.1-$V-ac.N.jar (NeoForge)" \
   -R DaRealML/powergrid-ac --target "$(git rev-parse HEAD)" \
   --title "..." --notes-file /tmp/notes-ac.N.md --prerelease
 ```
 
-- Tags are `v0.6.1-ac.N`, N incrementing, always `--prerelease`. `--target` needs the **full** sha.
+- Tags are `v<mod_version>-ac.N`: the prefix follows the upstream version the jar carries
+  (`v0.6.1-ac.2`..`ac.16`, then `v0.6.2-ac.17`), and N keeps counting across upstream updates so
+  "ac.N" names one release. Find the last with `git tag --list 'v*-ac.*' --sort=-v:refname`.
+  Always `--prerelease`. `--target` needs the **full** sha.
 - `mod_version` in `gradle.properties` stays at upstream's value so addon version ranges match.
 - Release notes: what changed, what a player must re-check after updating, and **what is not
   verified in game**. Tell them the native solver is not bundled and the log line
@@ -145,7 +150,7 @@ short and near the repo: `git worktree add -b ws/<name> /g/Claude/power-grid-ac/
 | A backslash-n inside a JS string written from a Python heredoc | Becomes a real newline and the script will not parse | Build the backslash with `chr(92)`, or use the Write tool |
 | A usage limit mid-run | Agents fail with "session limit"; work is lost unless committed | Tell every agent to commit each unit the moment its tests pass, and put what was left behind in a RESUME notice when retrying |
 | Two agents editing `docs/AC.md` | Merge conflicts | Give each a different anchor section, then integrate with `git cherry-pick <base>..<branch>` (a fast-forward merge for the first) |
-| `git status` in any worktree | `lang/cs_CZ.json` is always modified (case collision) | Never stage it; it blocks `git rebase`, so cherry-pick instead |
+| A worktree of a commit before the 0.6.2 merge | `lang/cs_CZ.json` or `cs_cz.json` shows as modified (upstream tracked both until 0.6.2 deleted `cs_CZ.json`) | Never stage it; it blocks `git rebase` and `git merge` until `git checkout` restores it |
 | Timing on a busy machine | Other agents are compiling | Trust counters (Newton iterations, refactorisations) and ratios inside one JVM run, not absolute milliseconds |
 | A Workflow agent's starting shell directory | It can inherit the coordinator's last-used cwd (e.g. still sitting in a sibling worktree), and an agent may mistake that for an assigned identity and refuse to work, believing another agent already owns the directory it woke up in | Tell it explicitly: the starting directory is an artifact of how it was launched, not a signal; its FIRST command should `cd` into its actual assigned worktree and verify the branch, then proceed — nothing else is using that worktree unless the brief says so |
 
@@ -178,7 +183,7 @@ The three review lenses above map onto them: **correctness** = `powergrid-review
 | **Use:** `gateguard` (env-tuned), `hookify`, `ecc:planner`, `/plan` (inline), `ecc:code-explorer`, `ecc:code-reviewer`, `ecc:pr-test-analyzer`, `ecc:silent-failure-hunter`, `ecc:type-design-analyzer`, `ecc:comment-analyzer`, `santa-method` (as a rubric only), `strategic-compact`, `context-budget`, `model-route`, `cost-report` | They read, plan, advise or block; none commits or pushes |
 | **Never:** `santa-loop` | Commits fixes and pushes on a pass |
 | **Never:** `pr`, `prp-pr` | Push the branch to `origin`, which is upstream |
-| **Never:** `prp-commit` | Stages with `git add -A` when given no target (the `cs_CZ` collision) |
+| **Never:** `prp-commit` | Stages with `git add -A` when given no target |
 | **Never:** `git-workflow`, `orch-*`, `tdd-workflow`, `checkpoint` | Conventional Commits (`feat:`/`fix:`) or checkpoint-named commits, not the kernel style |
 | **Denied in settings:** ECC agents `java-reviewer`, `java-build-resolver`, `tdd-guide`, `commit-reviewer`, `security-reviewer`, `build-error-resolver`, `refactor-cleaner`, `performance-optimizer`, `doc-updater`, `e2e-runner` | They assume Spring/Maven, npm/web or Conventional Commits, and some start unrequested full builds. The project agents cover review, tests, commits and releases; the rest have no replacement and are not needed |
 

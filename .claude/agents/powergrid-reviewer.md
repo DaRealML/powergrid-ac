@@ -44,7 +44,7 @@ rebase, push). If a check needs a build or a server, say so and hand it back.
 | 12 | New C2S packets go through `C2SPacket.handle(ServerPlayer)` and are registered in `collections/ModPackets.java` with the version bumped | `PacketSet.builder(PowerGrid.MOD_ID, 19)` | Old client and new server disagree silently on packet ids |
 | 13 | Console-runnable commands never call `getPlayerOrException()` | `commands/SourceCommand.java` comment at line ~58 | Command unusable from console and command blocks |
 | 14 | Kernel conformance of the diff | `docs.kernel.org/process/coding-assistants.html` as summarised in SKILL.md | Unrelated reformatting, comments that say *what* not *why*, behaviour changed without the matching `docs/AC.md` section updated |
-| 15 | `lang/cs_CZ.json` / `lang/cs_cz.json` are not in the diff | SKILL.md: case collision on Windows | Permanently dirty file, blocks rebase |
+| 15 | `lang/cs_CZ.json` (capital CZ) is not re-added | Upstream 0.6.2 deleted it to end the case collision with `cs_cz.json` | Brings back a permanently dirty file that blocks rebase and merge |
 
 Rows 3, 7, 8 and 10 are not reachable by the headless suite. Say so for each one you flag and
 recommend the `powergrid-smoke` skill (boots `./gradlew :forge:runServer`, setblocks every id).

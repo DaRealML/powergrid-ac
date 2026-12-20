@@ -2,7 +2,9 @@
 
 Design and review notes for the AC implementation, written for the mod's maintainers.
 
-**Base commit:** `4acf0805` (`architectury-1.21.1/dev`)
+**Base commit:** `4acf0805` (`architectury-1.21.1/dev`, upstream 0.6.1). Upstream 0.6.2 for 1.21.1
+(`0938be06`) was merged in at `4036bf5c`; the measurements below predate that merge unless a
+section says otherwise.
 **Scope:** additive. No existing class changes meaning, no existing world breaks, and with the
 shipped defaults every DC network is solved exactly as it was before.
 
@@ -1546,6 +1548,23 @@ measured here.
   the block's LIT state and fire sound, so on AC those alias (the contactor row of §3.13). That
   is a separate change.
 
+#### Upstream's tubes in the sub-tick solver: known gaps
+
+The 0.6.2 merge brought the pentode and thyratron, and renamed the electron tube to the triode.
+Besides the thyratron fix above, review of the merge found three things that were left for a
+later release. None of them was measured in game; the first two were found by reading the code.
+
+- **`power()` on multi-electrode parts.** On a sub-stepped island the fork averages `V * I`
+  over the sub-ticks for `power()`, not `internalPower()`. Parts that override `internalPower()`
+  (the tubes, with the cathode on node 1; the BJT and VFET) therefore report the wrong power,
+  with the wrong sign for the tubes, on AC islands. DC islands are unaffected.
+- **Newton iterations on the triode and pentode.** Both limit the change of their linearisation
+  to 0.4 V per iteration from the previous iteration's voltages, so a sub-tick that starts far
+  from the last solution walks there 0.4 V at a time. Not measured; `PerTickCostBench` is the
+  place to measure it before changing the limiter.
+- **Inductive loads on the thyratron** (above): chatter with about 0.1 H or more is reduced, not
+  solved.
+
 ---
 
 ## 4. The linear fast path
@@ -2148,8 +2167,10 @@ Tests run against the real solver with no Minecraft present, using the existing 
 harness. **78 new tests, all passing** when this section was written; the table below is that
 first set. Counts elsewhere in this file (141 later in §7, 466 in §3.17) are as of the commit that wrote them.
 
-**Current: 467 tests at ac.16, 0 failures, 1 skipped (`SolverGoldenTest.regenerate`), run
-2026-12-20.**
+**Current: 494 tests after the 0.6.2 merge (ac.17), 0 failures, 1 skipped
+(`SolverGoldenTest.regenerate`), run 2026-12-20.** The merge brought 13 upstream tube tests
+(`PentodeTest`, `ThyratronTest`); the fixes on top added `ThyratronAcTest` (6),
+`IncompleteCircuitLegacyIdTest` (3) and `FloatPropertyTextTest` (5).
 
 | Test | Asserts |
 |---|---|

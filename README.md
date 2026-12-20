@@ -12,6 +12,9 @@
 that mod's direct-current electrical simulation could be made to do **alternating current**
 properly — and every line of the change was written by an AI assistant.
 
+It tracks upstream's 1.21.1 NeoForge line: releases from `v0.6.2-ac.17` on are built on upstream
+0.6.2; `v0.6.1-ac.2` to `ac.16` were built on 0.6.1.
+
 ### What it adds
 
 Upstream simulates a grid that is entirely direct-current. This fork adds the machinery for AC and,
@@ -57,8 +60,8 @@ Treat this as a demo, not a release.
   saved and reloaded without errors, and players testing the releases have reported bugs that were
   then fixed (`docs/AC.md` §3.16, §3.17). The client side — screens, sliders, rendering, the
   multimeter graph — is still largely unverified.
-- 467 automated tests, 0 failures (1 skipped: the golden-file regenerator; run 2026-12-20 at
-  ac.16), covering the solver, the companion models, the arc, three-phase machines and
+- 494 automated tests, 0 failures (1 skipped: the golden-file regenerator; run 2026-12-20 at
+  ac.17, on upstream 0.6.2), covering the solver, the companion models, the arc, three-phase machines and
   transformer banks, and the measurement maths.
 - Several known defects are documented rather than fixed, because fixing them is a balance decision
   rather than a correctness one — most notably that **the transformer has no frequency dependence at

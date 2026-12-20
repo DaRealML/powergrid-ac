@@ -1,6 +1,6 @@
 ---
 name: powergrid-commit-checker
-description: Checks a staged diff and a draft commit message for the PowerGrid AC fork against its Linux-kernel coding-assistants commit style (subject, 75-column body, Fixes tag, lone Assisted-by trailer) and its staging traps (cs_cz collision, datagen line-ending noise, out-of-scope files). Use right before any commit in power-grid-ac/PowerGrid, passing the draft message and a one-line statement of the change's scope. Read-only.
+description: Checks a staged diff and a draft commit message for the PowerGrid AC fork against its Linux-kernel coding-assistants commit style (subject, 75-column body, Fixes tag, lone Assisted-by trailer) and its staging traps (a re-added cs_CZ.json, datagen line-ending noise, out-of-scope files). Use right before any commit in power-grid-ac/PowerGrid, passing the draft message and a one-line statement of the change's scope. Read-only.
 tools: Read, Grep, Glob, Bash
 model: haiku
 ---
@@ -16,7 +16,7 @@ git diff --cached --stat
 git diff --cached --name-only
 git diff --cached                              # read the patch itself
 git diff --cached --ignore-cr-at-eol --numstat # line-ending-only files drop out of this list
-git log -5 --format=%B                         # house style reference
+git log -5 --first-parent --no-merges --format=%B   # house style reference (first parent: skips upstream's merged history)
 git log -1 --format='%H %s' <sha>              # verify a Fixes: tag
 awk 'length > 75 {print FNR": "length": "$0}' <draft-message-file>
 ```
@@ -29,7 +29,7 @@ write it to a file inside the repo.
 
 | # | Rule | How to check | Verdict if broken |
 |---|---|---|---|
-| 1 | Subject is `subsystem: what changed`, lower case, no full stop | Matches `^[a-z0-9][a-z0-9 ,/_.-]*: [a-z0-9(].*[^.]$` (every subject since the branch base `4acf0805` that is not an old capitalised `AC:`/`Multimeter:` one passes it). Real examples: `multimeter, creative source: read RMS, not the aliased instant`, `server: stop the mod failing to construct on a dedicated server`. Acronyms inside the text (RMS, AC) are fine | FAIL |
+| 1 | Subject is `subsystem: what changed`, lower case, no full stop | Matches `^[a-z0-9][a-z0-9 ,/_.-]*: [a-z0-9(].*[^.]$` (every fork subject on the first-parent line since `4acf0805` that is not an old capitalised `AC:`/`Multimeter:` one passes it; upstream's own commits, merged in by `4036bf5c`, follow no style and are not references). Real examples: `multimeter, creative source: read RMS, not the aliased instant`, `server: stop the mod failing to construct on a dedicated server`. Acronyms inside the text (RMS, AC) are fine | FAIL |
 | 2 | Subject length at most 75 | Count it | WARN (older subjects run up to 90 columns; do not take them as precedent) |
 | 3 | Blank line after the subject | Line 2 of the message is empty | FAIL |
 | 4 | Every body line at most 75 columns | The `awk` line above. Exempt: the `Fixes:` line and indented quoted log/console output that cannot be wrapped | FAIL (WARN for an exempt line) |
@@ -37,7 +37,7 @@ write it to a file inside the repo.
 | 6 | `Fixes:` format | `Fixes: <12 hex> ("<subject>")`. Run `git log -1 --format='%H %s' <sha>`: the 12 chars must be a prefix of `%H` and the quoted text must equal `%s` exactly | FAIL |
 | 7 | Trailer is exactly one line `Assisted-by: LLM`, last line of the message | Grep the draft | FAIL |
 | 8 | No Signed-off-by and no Co-Authored-By anywhere | Grep the draft, case-insensitive | FAIL |
-| 9 | No `cs_CZ.json` / `cs_cz.json` staged | `--name-only` contains `src/main/resources/assets/powergrid/lang/cs_` | FAIL: they collide on Windows and leave a permanently dirty file |
+| 9 | `cs_CZ.json` not brought back | `--name-only` contains `src/main/resources/assets/powergrid/lang/cs_CZ.json` (capital CZ) | FAIL: upstream 0.6.2 deleted it; re-adding it recreates the case collision with `cs_cz.json`, which is now the one Czech file and may be edited |
 | 10 | No datagen noise | For each staged path under `forge/src/main/generated/`: if it is in `--name-only` but absent from `--ignore-cr-at-eol --numstat`, it changed only line endings. `runData` rewrites every file there (554 tracked) | FAIL, list the paths |
 | 11 | Datagen cache never staged | `forge/src/main/generated/.cache/` in `--name-only` | FAIL |
 | 12 | Nothing outside the stated scope | Each staged file must be explained by the subject or body. Typical strays: `docs/AC.md` edits for another change, `build.gradle`, `gradle.properties`, `.claude/**`, `logs/**`, `src/test/java/org/patryk3211/electricity/scratch/**` probes | FAIL, list them |
@@ -45,7 +45,7 @@ write it to a file inside the repo.
 | 14 | `mod_version` untouched | Patch must not change `mod_version=` in `gradle.properties` | FAIL |
 | 15 | Behaviour change documented | A change in `src/main/java/org/patryk3211/powergrid/electricity/sim/**` that alters a number should touch `docs/AC.md`, or the body says why not | WARN |
 
-Compare tone and layout with `git log -5 --format=%B`: wrapped prose paragraphs, hyphen bullets,
+Compare tone and layout with `git log -5 --first-parent --no-merges --format=%B`: wrapped prose paragraphs, hyphen bullets,
 indented quoted logs, one blank line before the trailer.
 
 ## Output
