@@ -20,6 +20,9 @@ import net.minecraft.nbt.FloatTag;
 import net.minecraft.nbt.Tag;
 import org.jetbrains.annotations.Nullable;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
+
 public class FloatProperty extends ComponentProperty<Float> {
     private final float defaultValue;
     private final float min;
@@ -63,6 +66,8 @@ public class FloatProperty extends ComponentProperty<Float> {
     public String toString(Float value) {
         if(value == 0)
             return Float.toString(0);
+        if(!Float.isFinite(value))
+            return Float.toString(value); // BigDecimal rejects NaN and infinities
         String suffix;
         if(value < 1e-9f) {
             value *= 1e12f;
@@ -85,7 +90,13 @@ public class FloatProperty extends ComponentProperty<Float> {
             value *= 1e-6f;
             suffix = "M";
         }
-        return String.format("%.2f%s", value, suffix);
+        // The editor parses this text back when the field loses focus, so it
+        // must not depend on the locale (a decimal comma fails to parse and
+        // resets the value) and must not round what the player typed. Six
+        // significant digits is the most a float always holds, so it still
+        // hides the noise that scaling by the prefix leaves behind.
+        var digits = new BigDecimal(value).round(new MathContext(6)).stripTrailingZeros();
+        return digits.toPlainString() + suffix;
     }
 
     @Override
