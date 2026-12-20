@@ -140,7 +140,7 @@ short and near the repo: `git worktree add -b ws/<name> /g/Claude/power-grid-ac/
 
 | Trap | What happens | Do this |
 |---|---|---|
-| Removing a finished worktree | `git worktree remove --force` fails with "Filename too long" on the deep build directories | PowerShell: `cmd /c "rd /s /q \\?\G:\Claude\power-grid-ac\wt-<name>"`, then `git worktree prune` |
+| Removing a finished worktree | Plain `git worktree remove --force` fails with "Filename too long" on the deep build directories | `git -c core.longpaths=true worktree remove --force ../wt-<name>` (removed eight worktrees cleanly on 2026-12-20; `--force` because of the `cs_CZ.json` phantom). A worktree whose directory is already gone: `git worktree prune` |
 | A workflow script file | The Workflow tool rejects CRLF ("control characters") and any path outside the working directory | Write it LF, under `PowerGrid/logs/`. Python `write_text` on Windows converts to CRLF: write bytes |
 | A backslash-n inside a JS string written from a Python heredoc | Becomes a real newline and the script will not parse | Build the backslash with `chr(92)`, or use the Write tool |
 | A usage limit mid-run | Agents fail with "session limit"; work is lost unless committed | Tell every agent to commit each unit the moment its tests pass, and put what was left behind in a RESUME notice when retrying |
