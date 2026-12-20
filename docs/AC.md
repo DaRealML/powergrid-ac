@@ -248,6 +248,7 @@ therefore declares `requiresLockstep()`, and any island holding one is pulled up
 > graph, *every* island carrying a port goes to `N_max`. It never under-steps, and it only costs
 > anything in worlds that actually run transmission lines alongside an alternator. A union-find
 > over the lines would tighten it and is the obvious follow-up.
+
 ### 3.8 Standalone alternating sources
 
 Two sources that are not machines, for driving a circuit at a chosen frequency:
@@ -324,27 +325,23 @@ the capacitor, `C*(v_n - v_prev)/dt` is by the trapezoid rule exactly `(i_n + i_
 the required factor on the difference term, and missing `-i_prev` entirely. The expressions now
 store `current()` and `potentialDifference()`, which already are the endpoint values.
 
-**Superseded — the flag is gone.** This section originally concluded that `TRAPEZOID_APPROX`
-should stay false, on the grounds that backward Euler's only real AC defect was a `θ/2` phase error
-of 5.6° at 32 samples per cycle, and that raising `acSamplesPerCycle` would halve it at no risk.
+**Plain trapezoid is disqualified**, and the reason is a ringing case, not the smaller phase
+error a first estimate gives. A capacitor wired **across a supply** — what
+`CapacitorComponent` plus its 0.01 Ω parasitic gives you — rings at six amps for sixty world ticks
+under trapezoid (measured in full at §3.14). Backward Euler's own phase error is also worse than a
+first `θ/2` estimate of 5.6° suggests: at the sampling the mod *actually reaches* it is 37°,
+because the sub-tick ceiling denies the configured sample rate above four pole pairs. Backward
+Euler is dissipative, so that phase error costs real power too — 73% of what the grid delivers to
+a motor at sixteen pole pairs is absorbed by the integration rather than reaching it — and sampling
+the problem away costs thirty-two times the rate, because the scheme is first order.
 
-Both halves of that turned out to be wrong, and §3.14 has the measurements. The phase error at the
-sampling the mod *actually reaches* is 37°, not 5.6°, because the sub-tick ceiling denies the
-configured sample rate above four pole pairs; and because backward Euler is dissipative, that phase
-error costs real power — 73% of what the grid delivers to a motor at sixteen pole pairs is absorbed
-by the integration. Raising the sample rate does fix it, but only at thirty-two times the rate,
-because the scheme is first order.
+What replaced both is the **theta-method**, which contains backward Euler and trapezoid as its two
+endpoints and ships at `theta = 0.55`; the full derivation and every number above are in §3.14.
+That includes the alternator's armature inductance, which is stamped directly into its own source
+row rather than through `InductorWire` and so needed its own theta-method recursion for the
+history voltage — a coupling row cannot see its own terminal voltages, which is what that
+recursion is for.
 
-The conclusion about plain trapezoid was right, and for the right reason: a capacitor across a
-supply, which is what `CapacitorComponent` plus its 0.01 Ω parasitic gives you, rings at six amps
-for sixty world ticks. What replaced the flag is the **theta-method**, which contains both schemes
-as its endpoints and ships at `theta = 0.55`. See §3.14.
-
-> The note that used to sit here — that `AlternatorCoupling` writes its armature inductance
-> longhand and is *not* gated on the flag, so flipping it would integrate the alternator and
-> `InductorWire` by different methods — was correct, and exactly what happened. It has since been
-> moved onto the theta-method too, using a recursion for its history voltage because a coupling row
-> cannot see its own terminal voltages.
 ### 3.10 Self-excited machines
 
 A shunt or compound wound generator takes its field current from its own output. On direct
@@ -692,8 +689,8 @@ its javadoc so they stay findable.
 #### The alternator's armature reactance was broken, and this is how it surfaced
 
 `AlternatorCoupling` stamps its armature inductance longhand into the voltage-source row instead of
-delegating to `InductorWire`, so the scheme change went straight past it — exactly as the note in
-§3.9 predicted. Carrying it across turned up a worse problem.
+delegating to `InductorWire`, so the scheme change went straight past it — the separate recursion
+§3.9 says it needs. Carrying it across turned up a worse problem.
 
 `VoltageSourceCoupling` stamps `V+ - V- - R*I = e`, with the residual holding the right-hand side
 and `getCurrent()` returning the row's own state unnegated. Integrating `L*dI/dt` into that gives
