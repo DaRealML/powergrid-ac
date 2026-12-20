@@ -51,10 +51,15 @@ Certificate of Origin. **Nothing here has been reviewed or signed off by a human
 
 Treat this as a demo, not a release.
 
-- **None of it has been verified in a running game.** The test suite is headless; block entities,
-  rendering, networking and anything needing Minecraft loaded cannot be covered by it.
-- 251 automated tests pass, covering the solver, the companion models, the arc, three-phase
-  machines and transformer banks, and the measurement maths.
+- **Little of it has been verified in a running game.** The test suite is headless; block entities,
+  rendering, networking and anything needing Minecraft loaded cannot be covered by it. Since ac.16
+  a development dedicated server has been booted with the mod, every block placed, and the world
+  saved and reloaded without errors, and players testing the releases have reported bugs that were
+  then fixed (`docs/AC.md` §3.16, §3.17). The client side — screens, sliders, rendering, the
+  multimeter graph — is still largely unverified.
+- 467 automated tests, 0 failures (1 skipped: the golden-file regenerator; run 2026-12-20 at
+  ac.16), covering the solver, the companion models, the arc, three-phase machines and
+  transformer banks, and the measurement maths.
 - Several known defects are documented rather than fixed, because fixing them is a balance decision
   rather than a correctness one — most notably that **the transformer has no frequency dependence at
   all** and passes DC at full turns ratio.
